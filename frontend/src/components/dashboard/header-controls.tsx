@@ -19,6 +19,7 @@ import { useTheme } from "@/components/theme-provider"
 import type { MockTelemetryMode } from "@/lib/telemetry-source"
 import type {
   DisplayUnitSystem,
+  TelemetryRejectionCounts,
   TelemetrySourceStatus,
 } from "@/types/telemetry"
 
@@ -28,6 +29,7 @@ type HeaderControlsProps = {
   units: DisplayUnitSystem
   onUnitsChange: (units: DisplayUnitSystem) => void
   status: TelemetrySourceStatus
+  rejectedFrames: TelemetryRejectionCounts | null
   isMockSource: boolean
   mockMode: MockTelemetryMode
   onMockModeChange: (mode: MockTelemetryMode) => void
@@ -65,6 +67,29 @@ function StatusIndicator({
       />
       <SoftText value={statusLabel(status)} />
     </span>
+  )
+}
+
+function RejectionDiagnostics({
+  counts,
+}: {
+  counts: TelemetryRejectionCounts
+}) {
+  const entries = Object.entries(counts).filter(([, count]) => count > 0)
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
+  const details =
+    entries.length === 0
+      ? "none"
+      : entries.map(([reason, count]) => `${reason}: ${count}`).join(", ")
+
+  return (
+    <p
+      className="px-1 text-[0.68rem] leading-relaxed text-muted-foreground"
+      data-testid="telemetry-rejections"
+    >
+      Dev diagnostics: {total} rejected frame{total === 1 ? "" : "s"} (
+      {details})
+    </p>
   )
 }
 
@@ -172,6 +197,7 @@ function SettingsMenu({
   units,
   onUnitsChange,
   status,
+  rejectedFrames,
   isMockSource,
   mockMode,
   onMockModeChange,
@@ -228,6 +254,9 @@ function SettingsMenu({
               />
             }
           />
+          {rejectedFrames ? (
+            <RejectionDiagnostics counts={rejectedFrames} />
+          ) : null}
           {isMockSource ? (
             <SettingTile
               icon={<MountainsIcon />}
@@ -279,6 +308,7 @@ export function HeaderControls({
   units,
   onUnitsChange,
   status,
+  rejectedFrames,
   isMockSource,
   mockMode,
   onMockModeChange,
@@ -293,6 +323,7 @@ export function HeaderControls({
         units={units}
         onUnitsChange={onUnitsChange}
         status={status}
+        rejectedFrames={rejectedFrames}
         isMockSource={isMockSource}
         mockMode={mockMode}
         onMockModeChange={onMockModeChange}

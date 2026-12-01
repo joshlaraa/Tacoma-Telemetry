@@ -1,8 +1,14 @@
 import type {
+  TelemetryRejectionCounts,
+  TelemetryRejectionReason,
   TelemetryFrame,
   TelemetryListener,
   TelemetrySource,
   TelemetrySourceStatus,
+} from "@/types/telemetry"
+import {
+  createTelemetryRejectionCounts,
+  TELEMETRY_RANGES,
 } from "@/types/telemetry"
 
 /** Scenario presets supported by the deterministic mock source. */
@@ -18,10 +24,6 @@ const DOWNSHIFT_SPEED_KMH = [14, 29, 50, 76]
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -183,45 +185,105 @@ export class MockTelemetrySource implements TelemetrySource {
 /** Options for the deferred WebSocket telemetry source. */
 export type WebSocketTelemetryOptions = {
   reconnectDelayMs?: number
+  maxReconnectDelayMs?: number
+  reconnectJitterRatio?: number
+  random?: () => number
 }
 
-function isTelemetryFrame(value: unknown): value is TelemetryFrame {
+type ValidationResult =
+  | { frame: TelemetryFrame }
+  | { reason: TelemetryRejectionReason }
+
+const MAX_PERCENT = 100
+
+function validateTelemetryFrame(
+  value: unknown,
+  lastTimestamp: number | null
+): ValidationResult {
   if (!isRecord(value)) {
-    return false
+    return { reason: "invalid-shape" }
+  }
+  if (value.v !== 1) {
+    return { reason: "protocol-version" }
   }
 
-  return (
-    isFiniteNumber(value.timestamp) &&
-    isFiniteNumber(value.speedKmh) &&
-    isFiniteNumber(value.rpm) &&
-    isFiniteNumber(value.coolantTempC) &&
-    isFiniteNumber(value.throttlePct) &&
-    isFiniteNumber(value.engineLoadPct)
-  )
+  const fields = [
+    "timestamp",
+    "speedKmh",
+    "rpm",
+    "coolantTempC",
+    "throttlePct",
+    "engineLoadPct",
+  ] as const
+  if (fields.some((field) => typeof value[field] !== "number")) {
+    return { reason: "invalid-shape" }
+  }
+
+  const frame = {
+    timestamp: value.timestamp as number,
+    speedKmh: value.speedKmh as number,
+    rpm: value.rpm as number,
+    coolantTempC: value.coolantTempC as number,
+    throttlePct: value.throttlePct as number,
+    engineLoadPct: value.engineLoadPct as number,
+  } satisfies TelemetryFrame
+
+  if (
+    fields.some((field) => !Number.isFinite(frame[field])) ||
+    !Number.isFinite(frame.timestamp)
+  ) {
+    return { reason: "non-finite" }
+  }
+  if (
+    frame.timestamp < 0 ||
+    frame.speedKmh < TELEMETRY_RANGES.speedKmh.min ||
+    frame.speedKmh > TELEMETRY_RANGES.speedKmh.max ||
+    frame.rpm < TELEMETRY_RANGES.rpm.min ||
+    frame.rpm > TELEMETRY_RANGES.rpm.max ||
+    frame.coolantTempC < TELEMETRY_RANGES.coolantTempC.min ||
+    frame.coolantTempC > TELEMETRY_RANGES.coolantTempC.max ||
+    frame.throttlePct < 0 ||
+    frame.throttlePct > MAX_PERCENT ||
+    frame.engineLoadPct < 0 ||
+    frame.engineLoadPct > MAX_PERCENT
+  ) {
+    return { reason: "out-of-range" }
+  }
+  if (lastTimestamp !== null && frame.timestamp <= lastTimestamp) {
+    return { reason: "timestamp-order" }
+  }
+
+  return { frame }
 }
 
-/**
- * Receives telemetry frames from a WebSocket transport.
- *
- * TODO: Defer stale-socket protection (R1), backoff (R2), and range/order
- * validation (R3) until the C++ server defines the transport protocol.
- */
 export class WebSocketTelemetrySource implements TelemetrySource {
   readonly kind = "websocket" as const
 
   private readonly reconnectDelayMs: number
+  private readonly maxReconnectDelayMs: number
+  private readonly reconnectJitterRatio: number
+  private readonly random: () => number
   private readonly listeners = new Set<TelemetryListener>()
   private readonly statusListeners = new Set<
     (status: TelemetrySourceStatus) => void
   >()
+  private readonly rejectionListeners = new Set<
+    (counts: TelemetryRejectionCounts) => void
+  >()
+  private rejectionCounts = createTelemetryRejectionCounts()
   private socket: WebSocket | null = null
   private reconnectTimer: number | null = null
+  private reconnectAttempts = 0
+  private lastTimestamp: number | null = null
   private stopped = false
   private readonly url: string
 
   constructor(url: string, options: WebSocketTelemetryOptions = {}) {
     this.url = url
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1000
+    this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000
+    this.reconnectJitterRatio = options.reconnectJitterRatio ?? 0.2
+    this.random = options.random ?? Math.random
   }
 
   subscribe(listener: TelemetryListener) {
@@ -239,8 +301,15 @@ export class WebSocketTelemetrySource implements TelemetrySource {
     return () => this.statusListeners.delete(listener)
   }
 
+  subscribeRejections(listener: (counts: TelemetryRejectionCounts) => void) {
+    this.rejectionListeners.add(listener)
+    listener({ ...this.rejectionCounts })
+    return () => this.rejectionListeners.delete(listener)
+  }
+
   stop() {
     this.stopped = true
+    this.lastTimestamp = null
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -256,33 +325,92 @@ export class WebSocketTelemetrySource implements TelemetrySource {
     }
 
     this.publishStatus("reconnecting")
+    this.lastTimestamp = null
     const socket = new WebSocket(this.url)
     this.socket = socket
 
-    socket.addEventListener("open", () => this.publishStatus("connected"))
-    socket.addEventListener("message", (event) => {
-      try {
-        const payload: unknown = JSON.parse(event.data)
-        if (isTelemetryFrame(payload)) {
-          this.listeners.forEach((listener) => listener(payload))
-        }
-      } catch {
-        // Ignore malformed frames; a future backend error channel can report them.
+    socket.addEventListener("open", () => {
+      if (!this.isCurrentSocket(socket)) {
+        return
       }
+      this.reconnectAttempts = 0
+      this.publishStatus("connected")
+    })
+    socket.addEventListener("message", (event) => {
+      if (!this.isCurrentSocket(socket)) {
+        return
+      }
+      if (typeof event.data !== "string") {
+        this.recordRejection("unsupported-message")
+        return
+      }
+      let payload: unknown
+      try {
+        payload = JSON.parse(event.data)
+      } catch {
+        this.recordRejection("invalid-json")
+        return
+      }
+
+      const result = validateTelemetryFrame(payload, this.lastTimestamp)
+      if ("reason" in result) {
+        this.recordRejection(result.reason)
+        return
+      }
+      this.lastTimestamp = result.frame.timestamp
+      this.listeners.forEach((listener) => listener(result.frame))
     })
     socket.addEventListener("close", () => {
+      if (!this.isCurrentSocket(socket)) {
+        return
+      }
       this.socket = null
       if (!this.stopped) {
         this.publishStatus("reconnecting")
-        this.reconnectTimer = window.setTimeout(() => {
-          this.reconnectTimer = null
-          this.connect()
-        }, this.reconnectDelayMs)
+        this.scheduleReconnect()
       }
     })
     socket.addEventListener("error", () => {
+      if (!this.isCurrentSocket(socket)) {
+        return
+      }
       this.publishStatus("reconnecting")
     })
+  }
+
+  private isCurrentSocket(socket: WebSocket) {
+    return !this.stopped && this.socket === socket
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null || this.stopped) {
+      return
+    }
+
+    const exponentialDelay = Math.min(
+      this.maxReconnectDelayMs,
+      this.reconnectDelayMs * 2 ** this.reconnectAttempts
+    )
+    const jitterMultiplier =
+      1 + (this.random() * 2 - 1) * this.reconnectJitterRatio
+    const delay = Math.max(
+      0,
+      Math.min(this.maxReconnectDelayMs, exponentialDelay * jitterMultiplier)
+    )
+    this.reconnectAttempts += 1
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null
+      this.connect()
+    }, delay)
+  }
+
+  private recordRejection(reason: TelemetryRejectionReason) {
+    this.rejectionCounts = {
+      ...this.rejectionCounts,
+      [reason]: this.rejectionCounts[reason] + 1,
+    }
+    const snapshot = { ...this.rejectionCounts }
+    this.rejectionListeners.forEach((listener) => listener(snapshot))
   }
 
   private publishStatus(status: TelemetrySourceStatus) {

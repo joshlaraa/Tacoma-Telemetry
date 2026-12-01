@@ -21,6 +21,7 @@ import {
   TELEMETRY_RANGES,
   toDisplayUnits,
   type DisplayUnitSystem,
+  type TelemetryRejectionCounts,
   type TelemetryFrame,
   type TelemetrySourceStatus,
 } from "@/types/telemetry"
@@ -36,6 +37,7 @@ type TelemetryDashboardProps = {
   history: TelemetryFrame[]
   metricFrame: TelemetryFrame | null
   status: TelemetrySourceStatus
+  rejectedFrames: TelemetryRejectionCounts | null
   isMockSource: boolean
   mockMode: MockTelemetryMode
   onMockModeChange: (mode: MockTelemetryMode) => void
@@ -154,6 +156,7 @@ export function TelemetryDashboard({
   history,
   metricFrame,
   status,
+  rejectedFrames,
   isMockSource,
   mockMode,
   onMockModeChange,
@@ -198,6 +201,7 @@ export function TelemetryDashboard({
             units={units}
             onUnitsChange={setUnits}
             status={status}
+            rejectedFrames={rejectedFrames}
             isMockSource={isMockSource}
             mockMode={mockMode}
             onMockModeChange={onMockModeChange}

@@ -7,10 +7,12 @@ import {
 } from "@/lib/telemetry-source"
 import { appendTelemetryFrame } from "@/lib/telemetry-history"
 import type {
+  TelemetryRejectionCounts,
   TelemetryFrame,
   TelemetrySource,
   TelemetrySourceStatus,
 } from "@/types/telemetry"
+import { createTelemetryRejectionCounts } from "@/types/telemetry"
 
 // The mock emits at 10 Hz; every fifth frame keeps readouts at 2 Hz.
 const DISPLAY_FRAME_INTERVAL_FRAMES = 5
@@ -24,7 +26,17 @@ const DISPLAY_FRAME_INTERVAL_FRAMES = 5
  */
 export function useTelemetry() {
   const source = useMemo<TelemetrySource>(
-    () => createTelemetrySource({ kind: "mock" }),
+    () => {
+      if (import.meta.env.VITE_TELEMETRY_SOURCE === "ws") {
+        return createTelemetrySource({
+          kind: "websocket",
+          url:
+            import.meta.env.VITE_TELEMETRY_WS_URL ||
+            "ws://127.0.0.1:8080",
+        })
+      }
+      return createTelemetrySource({ kind: "mock" })
+    },
     []
   )
   const [history, setHistory] = useState<TelemetryFrame[]>([])
@@ -32,6 +44,10 @@ export function useTelemetry() {
   const [status, setStatus] = useState<TelemetrySourceStatus>(
     source.kind === "mock" ? "mock" : "reconnecting"
   )
+  const [rejectedFrames, setRejectedFrames] =
+    useState<TelemetryRejectionCounts>(() =>
+      createTelemetryRejectionCounts()
+    )
   const [mockMode, setMockModeState] = useState<MockTelemetryMode>("normal")
   const frameCount = useRef(0)
   const latestTimestampSeconds = useRef<number | null>(null)
@@ -39,13 +55,37 @@ export function useTelemetry() {
   useEffect(() => {
     frameCount.current = 0
     latestTimestampSeconds.current = null
-    const unsubscribeStatus = source.subscribeStatus?.(setStatus)
+    const handleStatus = (nextStatus: TelemetrySourceStatus) => {
+      setStatus(nextStatus)
+      if (
+        source.kind === "websocket" &&
+        (nextStatus === "reconnecting" || nextStatus === "connected")
+      ) {
+        frameCount.current = 0
+        latestTimestampSeconds.current = null
+        setHistory([])
+        setMetricFrame(null)
+      }
+    }
+    const unsubscribeStatus = source.subscribeStatus?.(handleStatus)
+    const unsubscribeRejections = import.meta.env.DEV
+      ? source.subscribeRejections?.(setRejectedFrames)
+      : undefined
 
     const unsubscribe = source.subscribe((frame) => {
       if (
         latestTimestampSeconds.current !== null &&
         frame.timestamp <= latestTimestampSeconds.current
       ) {
+        if (source.kind !== "websocket") {
+          return
+        }
+
+        // A new socket can start a fresh server-relative timestamp stream.
+        latestTimestampSeconds.current = frame.timestamp
+        frameCount.current = 1
+        setHistory([frame])
+        setMetricFrame(frame)
         return
       }
 
@@ -65,6 +105,7 @@ export function useTelemetry() {
 
     return () => {
       unsubscribeStatus?.()
+      unsubscribeRejections?.()
       unsubscribe()
       source.stop()
     }
@@ -91,6 +132,7 @@ export function useTelemetry() {
     history,
     metricFrame,
     status,
+    rejectedFrames: import.meta.env.DEV ? rejectedFrames : null,
     isMockSource: source.kind === "mock",
     mockMode,
     setMockMode,

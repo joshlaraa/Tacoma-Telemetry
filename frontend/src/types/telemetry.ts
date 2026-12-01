@@ -82,6 +82,34 @@ export type TelemetryListener = (frame: TelemetryFrame) => void
 /** Connection state exposed by a telemetry source. */
 export type TelemetrySourceStatus = "mock" | "connected" | "reconnecting"
 
+/** Reasons a WebSocket payload can be rejected before reaching the dashboard. */
+export type TelemetryRejectionReason =
+  | "invalid-json"
+  | "unsupported-message"
+  | "protocol-version"
+  | "invalid-shape"
+  | "non-finite"
+  | "out-of-range"
+  | "timestamp-order"
+
+/** Development diagnostics for rejected WebSocket payloads. */
+export type TelemetryRejectionCounts = Readonly<
+  Record<TelemetryRejectionReason, number>
+>
+
+/** Creates a fresh zeroed rejection-count snapshot. */
+export function createTelemetryRejectionCounts(): TelemetryRejectionCounts {
+  return {
+    "invalid-json": 0,
+    "unsupported-message": 0,
+    "protocol-version": 0,
+    "invalid-shape": 0,
+    "non-finite": 0,
+    "out-of-range": 0,
+    "timestamp-order": 0,
+  }
+}
+
 /** Units used at the display boundary. */
 export type DisplayUnitSystem = "metric" | "imperial"
 
@@ -115,6 +143,9 @@ export interface TelemetrySource {
   stop(): void
   subscribeStatus?(
     listener: (status: TelemetrySourceStatus) => void
+  ): () => void
+  subscribeRejections?(
+    listener: (counts: TelemetryRejectionCounts) => void
   ): () => void
 }
 

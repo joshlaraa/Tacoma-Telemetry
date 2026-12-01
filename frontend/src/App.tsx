@@ -11,6 +11,7 @@ export function App() {
       history={telemetry.history}
       metricFrame={telemetry.metricFrame}
       status={telemetry.status}
+      rejectedFrames={telemetry.rejectedFrames}
       isMockSource={telemetry.isMockSource}
       mockMode={telemetry.mockMode}
       onMockModeChange={telemetry.setMockMode}

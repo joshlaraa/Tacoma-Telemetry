@@ -1,5 +1,6 @@
 #include "tacoma/core/TelemetryQueue.h"
 #include "tacoma/sim/TacomaSimulator.h"
+#include "tacoma/transport/WebSocketTelemetryServer.h"
 
 #include <atomic>
 #include <chrono>
@@ -23,9 +24,26 @@ int main() {
     }
 
     tacoma::core::TelemetryQueue queue{32};
+    tacoma::transport::WebSocketTelemetryServer server;
+    try {
+        server.start();
+    } catch (const std::exception& error) {
+        std::cerr << "failed to start telemetry server: " << error.what()
+                  << '\n';
+        return 1;
+    }
+
+    // These counters are shared by the simulator/consumer threads and main,
+    // so atomics make the ownership boundary explicit without blocking frame
+    // delivery.
+    std::atomic<std::size_t> frames_produced{0};
+    std::atomic<std::size_t> frames_consumed{0};
     const auto display_start = std::chrono::steady_clock::now();
-    std::thread consumer([&queue, display_start] {
+    std::thread consumer(
+        [&queue, &server, &frames_consumed, display_start] {
         while (const auto frame = queue.pop()) {
+            frames_consumed.fetch_add(1, std::memory_order_relaxed);
+            server.broadcast(*frame);
             const double elapsed_seconds =
                 std::chrono::duration<double>(
                     frame->timestamp - display_start)
@@ -38,13 +56,16 @@ int main() {
                       << " throttle=" << frame->throttle_pct << "%"
                       << " load=" << frame->engine_load_pct << "%\n";
         }
-    });
+        });
 
     tacoma::sim::TacomaSimulator simulator;
     // The simulator producer only enqueues here; formatting stays on the
     // consumer so a slow terminal cannot block the source callback.
-    simulator.set_callback([&queue](const tacoma::core::TelemetryFrame& frame) {
-        queue.push(frame);
+    simulator.set_callback(
+        [&queue, &frames_produced](
+            const tacoma::core::TelemetryFrame& frame) {
+            frames_produced.fetch_add(1, std::memory_order_relaxed);
+            queue.push(frame);
     });
 
     // The signal waiter and main share this request without a data race.
@@ -72,6 +93,17 @@ int main() {
 
     simulator.stop();
     queue.close();
+    server.stop();
     consumer.join();
     signal_waiter.join();
+
+    const auto queue_drops = queue.droppedCount();
+    const auto client_drops = server.clientDropCount();
+    std::cerr << "frames produced=" << frames_produced.load()
+              << " consumed=" << frames_consumed.load()
+              << " dropped=" << queue_drops + client_drops
+              << " queue_dropped=" << queue_drops
+              << " client_dropped=" << client_drops
+              << " broadcast=" << server.broadcastCount() << '\n';
+    return 0;
 }

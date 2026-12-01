@@ -9,31 +9,32 @@ connected to the dashboard.
 The backend runs this chain:
 
 ```
-[ Simulator ] -> [ TelemetryQueue ] -> [ Terminal consumer ]
-                                      prints telemetry frames
+[ Simulator ] -> [ TelemetryQueue ] -> [ WebSocket server ]
+                                      -> localhost dashboard clients
 ```
 
 The frontend runs independently on mock data:
 
 ```
-[ MockTelemetrySource ] -> [ React dashboard ]
+[ MockTelemetrySource or WebSocketTelemetrySource ] -> [ React dashboard ]
 ```
 
 The simulator uses the `ITelemetrySource` interface and sends frames to the bounded
-queue. The terminal consumer prints speed, RPM, coolant temperature, throttle, and
-engine load. The dashboard's `useTelemetry` hook currently selects the mock source.
+queue. A queue consumer broadcasts each frame over a localhost WebSocket server
+and keeps a terminal diagnostic line for local comparison. The dashboard selects
+the source with `VITE_TELEMETRY_SOURCE=ws|mock`; mock is the default.
 
 ## Planned architecture
 
-The planned backend-to-frontend chain is:
+The backend-to-frontend chain is:
 
 ```
 [ Simulator or real OBD-II ] -> [ TelemetryQueue ] -> [ WebSocket server ] -> [ React dashboard ]
 ```
 
-The WebSocket server, JSON transport, and real OBD-II source are not built yet.
-The dedicated architecture diagram is also planned; the diagrams here are status
-sketches of the current and planned chains.
+The WebSocket server and JSON transport are implemented. The real OBD-II source
+is still planned; the diagrams here are status sketches rather than a complete
+deployment diagram.
 
 ## Folder layout
 
@@ -46,7 +47,8 @@ tacoma-telemetry/
 │   ├── src/
 │   │   ├── app/             Terminal application
 │   │   ├── core/            Queue implementation
-│   │   └── sim/             Simulator implementation
+│   │   ├── sim/             Simulator implementation
+│   │   └── transport/       JSON serializer and WebSocket server
 │   └── tests/               GoogleTest tests
 ├── frontend/                React + TypeScript (Vite)
 │   ├── public/              Static public assets
@@ -67,8 +69,8 @@ do not contain implemented project files.
 
 1. **Done — Simulator + core pipeline.** The simulator, bounded queue, terminal
    consumer, tests, and local ThreadSanitizer option are implemented.
-2. **Partial — WebSocket + React dashboard.** The React dashboard and mock source
-   exist. The WebSocket server and backend-to-dashboard connection are planned.
+2. **Done — WebSocket + React dashboard.** The backend transport, bounded
+   per-client delivery, reconnecting source, and mock fallback are implemented.
 3. **Planned — Logging + replay.** No recorder, recordings, or replay source exists.
 4. **Partial — Tests + CI + polish.** Backend and frontend tests, basic CI, and UI
    polish exist. Clang-tidy and the architecture diagram are planned.
@@ -84,6 +86,12 @@ Backend:
 cmake -S backend -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+```
+
+Run the backend application on its default localhost endpoint:
+
+```bash
+./build/tacoma_app
 ```
 
 ThreadSanitizer build:
@@ -104,9 +112,25 @@ npm run lint
 npm run build
 ```
 
+To use the real simulator from the dashboard:
+
+```bash
+cd frontend
+VITE_TELEMETRY_SOURCE=ws \
+VITE_TELEMETRY_WS_URL=ws://127.0.0.1:8080 \
+npm run dev
+```
+
 ## Design rules
 
 - Use RAII and smart pointers; do not use raw `new` or `delete`.
 - Protect data shared between threads with a mutex or atomic, and explain why.
 - Keep vehicle data in OBD-native units: km/h, C, rpm, and percent.
 - Keep data sources behind `ITelemetrySource`.
+
+## Known risks
+
+IXWebSocket is a practical pinned dependency for this local demo, but it has
+limited maintenance compared with more actively maintained alternatives. For a
+long-lived production transport, evaluate Boost.Beast or uWebSockets and add
+the required TLS and authentication boundary.
