@@ -1,71 +1,112 @@
 # Tacoma Telemetry
 
-A live vehicle telemetry system for my 2011 Toyota Tacoma. A C++ backend produces
-vehicle data (simulated first, real OBD-II later), and a React dashboard shows it live.
+A C++17 backend produces vehicle telemetry, and a React dashboard displays telemetry
+in the browser. The simulator and queue are implemented. The backend is not yet
+connected to the dashboard.
 
-It is built like a small drone ground control station: a data source streams sensor
-readings, a multithreaded pipeline decodes and processes them, and a UI displays them in real time.
+## What runs today
 
-## How it works
+The backend runs this chain:
 
 ```
- [ Data source ]  ->  [ Thread-safe queue ]  ->  [ Processing ]  ->  [ WebSocket server ]  ->  [ React dashboard ]
-   Simulator              (producer/consumer)      alerts, logging       (JSON, ~10 Hz)           gauges + graphs
-   or real OBD-II
+[ Simulator ] -> [ TelemetryQueue ] -> [ Terminal consumer ]
+                                      prints telemetry frames
 ```
 
-The data source sits behind one interface (`ITelemetrySource`). The simulator and the
-real OBD-II reader both implement it, so the rest of the system doesn't care which one is running.
+The frontend runs independently on mock data:
+
+```
+[ MockTelemetrySource ] -> [ React dashboard ]
+```
+
+The simulator uses the `ITelemetrySource` interface and sends frames to the bounded
+queue. The terminal consumer prints speed, RPM, coolant temperature, throttle, and
+engine load. The dashboard's `useTelemetry` hook currently selects the mock source.
+
+## Planned architecture
+
+The planned backend-to-frontend chain is:
+
+```
+[ Simulator or real OBD-II ] -> [ TelemetryQueue ] -> [ WebSocket server ] -> [ React dashboard ]
+```
+
+The WebSocket server, JSON transport, and real OBD-II source are not built yet.
+The dedicated architecture diagram is also planned; the diagrams here are status
+sketches of the current and planned chains.
 
 ## Folder layout
 
 ```
 tacoma-telemetry/
-├── backend/                 C++17 (CMake)
-│   ├── include/tacoma/      Public headers
-│   └── src/
-│       ├── core/            Data types, thread-safe queue, ITelemetrySource interface
-│       ├── sim/             Simulator (fake Tacoma: RPM, speed, coolant, throttle, load)
-│       ├── obd/             Real OBD-II / ELM327 reader (phase 2)
-│       ├── transport/       WebSocket server that streams JSON to the dashboard
-│       └── app/             main(): wires source -> queue -> processing -> server
-│   └── tests/               GoogleTest unit tests
+├── backend/                 C++17 backend (CMake)
+│   ├── include/tacoma/
+│   │   ├── core/            Telemetry frame, source, and queue headers
+│   │   └── sim/             Simulator headers
+│   ├── src/
+│   │   ├── app/             Terminal application
+│   │   ├── core/            Queue implementation
+│   │   └── sim/             Simulator implementation
+│   └── tests/               GoogleTest tests
 ├── frontend/                React + TypeScript (Vite)
+│   ├── public/              Static public assets
 │   └── src/
-│       ├── components/      Gauges, live graph, alert banner
-│       ├── hooks/           useTelemetry (WebSocket connection)
-│       └── types/           Telemetry message types
-├── data/recordings/         Logged runs for replay (e.g. a Phoenix -> San Diego drive)
-├── docs/                    Architecture diagram, design notes, tradeoffs
-├── scripts/                 Build/run helpers
-├── .github/workflows/       CI: build + test on every push
-└── .cursor/rules/           Project rules so Cursor follows our conventions
+│       ├── assets/           Frontend assets
+│       ├── components/       Dashboard and UI components
+│       ├── hooks/            React telemetry hook
+│       ├── lib/              Telemetry sources and history utilities
+│       └── types/            Telemetry types
+├── .github/workflows/       CI configuration
+└── .cursor/rules/           Project rules
 ```
+
+Directories for recordings, documentation, and scripts are not listed because they
+do not contain implemented project files.
 
 ## Phases
 
-1. **Simulator + core pipeline.** Fake Tacoma data flows through a producer/consumer queue and prints to the terminal.
-2. **WebSocket + React dashboard.** Live gauges and a scrolling graph.
-3. **Logging + replay.** Record a run to a file and play it back through the same pipeline.
-4. **Tests + CI + polish.** GoogleTest, GitHub Actions, clang-tidy, architecture diagram.
-5. **Real OBD-II.** ELM327 adapter on the truck. Same pipeline, new data source.
-6. **Stretch.** Overheat alerts on long climbs (Mountain Springs grade), GPS route, Kalman filter smoothing.
+1. **Done — Simulator + core pipeline.** The simulator, bounded queue, terminal
+   consumer, tests, and local ThreadSanitizer option are implemented.
+2. **Partial — WebSocket + React dashboard.** The React dashboard and mock source
+   exist. The WebSocket server and backend-to-dashboard connection are planned.
+3. **Planned — Logging + replay.** No recorder, recordings, or replay source exists.
+4. **Partial — Tests + CI + polish.** Backend and frontend tests, basic CI, and UI
+   polish exist. Clang-tidy and the architecture diagram are planned.
+5. **Planned — Real OBD-II.** No ELM327 or other OBD-II source is implemented.
+6. **Partial — Stretch.** The frontend has a mountain mock scenario and hot coolant
+   alert. GPS route and Kalman filtering are not implemented.
 
-## Planned dependencies
+## Build and test
 
-- C++17 or newer, CMake 3.20+
-- GoogleTest (tests)
-- nlohmann/json (messages)
-- A WebSocket library (IXWebSocket or Boost.Beast)
-- Node 20+, React, Vite (dashboard)
+Backend:
+
+```bash
+cmake -S backend -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+ThreadSanitizer build:
+
+```bash
+cmake -S backend -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DTACOMA_TSAN=ON
+cmake --build build-tsan --parallel
+ctest --test-dir build-tsan --output-on-failure
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm install
+npm test
+npm run lint
+npm run build
+```
 
 ## Design rules
 
-- Modern C++: RAII, smart pointers, no raw `new`/`delete`.
-- No shared mutable state without a mutex or atomic, and a comment saying why.
-- Every module gets unit tests.
-- Keep the data source behind an interface so simulator and real hardware are interchangeable.
-
-## Status
-
-Phase 1 in progress...
+- Use RAII and smart pointers; do not use raw `new` or `delete`.
+- Protect data shared between threads with a mutex or atomic, and explain why.
+- Keep vehicle data in OBD-native units: km/h, C, rpm, and percent.
+- Keep data sources behind `ITelemetrySource`.
