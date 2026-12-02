@@ -23,6 +23,12 @@ using tacoma::transport::WebSocketTelemetryServer;
 
 constexpr auto kTestTimeout = std::chrono::seconds{5};
 
+WebSocketTelemetryServer::Config test_config() {
+    WebSocketTelemetryServer::Config config;
+    config.port = 0;
+    return config;
+}
+
 struct ClientCapture {
     std::mutex mutex;
     std::condition_variable condition;
@@ -87,8 +93,12 @@ void stop_server_and_client(
 
 }  // namespace
 
+TEST(WebSocketTelemetryServerTest, DefaultConfigUsesProductionPort) {
+    EXPECT_EQ(WebSocketTelemetryServer::Config{}.port, 8080);
+}
+
 TEST(WebSocketTelemetryServerTest, DeliversFramesWithIncreasingTimestamps) {
-    WebSocketTelemetryServer server;
+    WebSocketTelemetryServer server(test_config());
     server.start();
 
     ClientCapture capture;
@@ -120,7 +130,7 @@ TEST(WebSocketTelemetryServerTest, DeliversFramesWithIncreasingTimestamps) {
 }
 
 TEST(WebSocketTelemetryServerTest, ContinuesBroadcastingAfterClientDisconnects) {
-    WebSocketTelemetryServer server;
+    WebSocketTelemetryServer server(test_config());
     server.start();
 
     ClientCapture first_capture;
@@ -162,7 +172,7 @@ TEST(WebSocketTelemetryServerTest, ContinuesBroadcastingAfterClientDisconnects) 
 }
 
 TEST(WebSocketTelemetryServerTest, ShutsDownWithConnectedClient) {
-    WebSocketTelemetryServer server;
+    WebSocketTelemetryServer server(test_config());
     server.start();
 
     ClientCapture capture;
@@ -178,7 +188,7 @@ TEST(WebSocketTelemetryServerTest, ShutsDownWithConnectedClient) {
 }
 
 TEST(WebSocketTelemetryServerTest, RejectsDisallowedOrigin) {
-    WebSocketTelemetryServer server;
+    WebSocketTelemetryServer server(test_config());
     server.start();
 
     ClientCapture capture;
@@ -194,7 +204,7 @@ TEST(WebSocketTelemetryServerTest, RejectsDisallowedOrigin) {
 }
 
 TEST(WebSocketTelemetryServerTest, IgnoresInboundMessages) {
-    WebSocketTelemetryServer server;
+    WebSocketTelemetryServer server(test_config());
     server.start();
 
     ClientCapture capture;
@@ -219,7 +229,7 @@ TEST(WebSocketTelemetryServerTest, IgnoresInboundMessages) {
 }
 
 TEST(WebSocketTelemetryServerTest, EnforcesMaximumInboundMessageSize) {
-    WebSocketTelemetryServer::Config config;
+    auto config = test_config();
     config.max_message_size = 32;
     WebSocketTelemetryServer server(config);
     server.start();
@@ -238,7 +248,7 @@ TEST(WebSocketTelemetryServerTest, EnforcesMaximumInboundMessageSize) {
 }
 
 TEST(WebSocketTelemetryServerTest, CapsConcurrentClients) {
-    WebSocketTelemetryServer::Config config;
+    auto config = test_config();
     config.max_clients = 1;
     WebSocketTelemetryServer server(config);
     server.start();
@@ -254,8 +264,12 @@ TEST(WebSocketTelemetryServerTest, CapsConcurrentClients) {
     ix::WebSocket second_client;
     configure_client(second_client, second_capture, server.assignedPort());
     second_client.start();
-    EXPECT_FALSE(wait_for(
-        second_capture, [&second_capture] { return second_capture.opened; }));
+    ASSERT_TRUE(wait_for(
+        second_capture, [&second_capture] { return second_capture.closed; }));
+    {
+        std::lock_guard lock(second_capture.mutex);
+        EXPECT_FALSE(second_capture.opened);
+    }
 
     second_client.stop();
     first_client.stop();
