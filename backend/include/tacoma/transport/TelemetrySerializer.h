@@ -11,7 +11,8 @@ namespace tacoma::transport {
 
 // Converts TelemetryFrame values to and from the versioned wire representation.
 // The functions have no shared state; the caller supplies the server-start
-// origin so timestamps remain relative to one server instance.
+// origin so wall-clock timestamps remain monotonic and relative to one server
+// instance, regardless of simulator time scale.
 class TelemetrySerializer final {
 public:
     using Clock = std::chrono::steady_clock;

@@ -1,4 +1,6 @@
+#include "tacoma/app/CommandLineOptions.h"
 #include "tacoma/core/TelemetryQueue.h"
+#include "tacoma/sim/DriveProfile.h"
 #include "tacoma/sim/TacomaSimulator.h"
 #include "tacoma/transport/WebSocketTelemetryServer.h"
 
@@ -8,11 +10,32 @@
 #include <csignal>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <pthread.h>
 #include <thread>
+#include <string_view>
+#include <utility>
+#include <vector>
 
-int main() {
+int main(int argc, char* argv[]) {
+    std::vector<std::string_view> arguments;
+    arguments.reserve(argc > 1 ? static_cast<std::size_t>(argc - 1) : 0U);
+    for (int index = 1; index < argc; ++index) {
+        arguments.emplace_back(argv[index]);
+    }
+
+    const auto parse_result = tacoma::app::parse_command_line(arguments);
+    if (parse_result.status == tacoma::app::ParseStatus::help) {
+        tacoma::app::print_usage(std::cout);
+        return 0;
+    }
+    if (parse_result.status == tacoma::app::ParseStatus::error) {
+        std::cerr << "error: " << parse_result.error << "\n\n";
+        tacoma::app::print_usage(std::cerr);
+        return 2;
+    }
+
     sigset_t signal_set;
     sigemptyset(&signal_set);
     sigaddset(&signal_set, SIGINT);
@@ -58,7 +81,15 @@ int main() {
         }
         });
 
-    tacoma::sim::TacomaSimulator simulator;
+    std::shared_ptr<const tacoma::sim::IDriveProfile> profile =
+        std::make_shared<tacoma::sim::NormalDriveProfile>();
+    if (parse_result.options.scenario == tacoma::app::Scenario::mountain) {
+        profile = std::make_shared<tacoma::sim::MountainClimbProfile>();
+    }
+    tacoma::sim::TacomaSimulator simulator(
+        std::move(profile),
+        parse_result.options.time_scale,
+        parse_result.options.start_warm);
     // The simulator producer only enqueues here; formatting stays on the
     // consumer so a slow terminal cannot block the source callback.
     simulator.set_callback(

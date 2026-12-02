@@ -94,6 +94,33 @@ Run the backend application on its default localhost endpoint:
 ./build/tacoma_app
 ```
 
+The simulator defaults to the normal drive scenario, cold-starts at 20 C, and
+publishes about 10 frames per wall-clock second. Each frame advances simulated
+time by `0.1 * --time-scale` seconds; changing the time scale changes model
+progress, not the output rate. Protocol timestamps remain monotonic and
+wall-clock-based, so the dashboard's 60-second history remains 60 real seconds
+even at an accelerated time scale. Use `--help` to print the complete usage text:
+
+```text
+Usage: tacoma_app [options]
+  --scenario normal|mountain
+  --time-scale N
+  --start-warm
+  --help
+```
+
+The normal scenario settles into a light highway cruise and uses the existing
+thermostat behavior. The mountain scenario sustains a loaded 80–90 km/h climb,
+holds a lower-gear/high-RPM response, and approaches approximately 105 C when
+started warm:
+
+```bash
+./build/tacoma_app --scenario mountain --start-warm --time-scale 10
+```
+
+The coolant model is intentionally simplified: it approaches a
+load-dependent target over simulated time. It is not a full heat-balance model.
+
 ThreadSanitizer build:
 
 ```bash

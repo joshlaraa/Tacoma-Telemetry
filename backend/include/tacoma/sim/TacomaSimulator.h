@@ -1,13 +1,16 @@
 #pragma once
 
 #include "tacoma/core/ITelemetrySource.h"
+#include "tacoma/sim/Clock.h"
 #include "tacoma/sim/DriveProfile.h"
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <random>
+#include <optional>
 #include <thread>
 
 namespace tacoma::sim {
@@ -16,11 +19,17 @@ namespace tacoma::sim {
 // be advanced synchronously, which lets tests cover long drives without sleep.
 class TacomaSimulator final : public core::ITelemetrySource {
 public:
-    // A null profile selects NormalDriveProfile. time_scale controls how much
-    // simulated time each real-time frame advances and must be positive.
+    // A null profile selects NormalDriveProfile. Frames still publish at about
+    // 10 Hz; time_scale controls simulated time per frame (0.1 * scale
+    // seconds) and must be finite and positive. The optional clock supplies
+    // wall-clock frame timestamps; the optional seed makes sensor noise
+    // reproducible in tests.
     explicit TacomaSimulator(
         std::shared_ptr<const IDriveProfile> profile = nullptr,
-        double time_scale = 1.0);
+        double time_scale = 1.0,
+        bool start_warm = false,
+        std::shared_ptr<const IClock> clock = nullptr,
+        std::optional<std::uint32_t> random_seed = std::nullopt);
 
     explicit TacomaSimulator(double time_scale);
     ~TacomaSimulator() override;
@@ -49,6 +58,7 @@ private:
     void run();
 
     const std::shared_ptr<const IDriveProfile> profile_;  // Immutable strategy.
+    const std::shared_ptr<const IClock> clock_;  // Immutable timestamp source.
     const double time_scale_;  // Simulated seconds advanced per real-time second.
     std::thread worker_;
     std::mutex lifecycle_mutex_;  // Protects worker creation and joining.
@@ -59,6 +69,8 @@ private:
     std::condition_variable wake_condition_;
     std::atomic<bool> running_{false};  // Stops the worker thread safely across threads.
     double simulated_time_seconds_{0.0};  // Model time, independent of wall time.
+    // Protected by simulation_mutex_ so emitted timestamps stay strictly ordered.
+    std::optional<IClock::TimePoint> last_timestamp_;
     double speed_kmh_{0.0};  // Internal vehicle speed in km/h.
     double coolant_temp_c_{20.0};  // Internal coolant state in degrees Celsius.
     int gear_{1};  // Automatic transmission gear, constrained to 1..5.

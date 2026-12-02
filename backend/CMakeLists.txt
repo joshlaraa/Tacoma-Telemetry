@@ -51,6 +51,7 @@ find_package(Threads REQUIRED)
 # Core simulator library. Headers are exposed publicly because consumers include
 # the ITelemetrySource, frame, and simulator interfaces.
 add_library(tacoma_backend
+    src/app/CommandLineOptions.cpp
     src/core/TelemetryQueue.cpp
     src/sim/DriveProfile.cpp
     src/sim/TacomaSimulator.cpp
@@ -79,6 +80,8 @@ enable_testing()
 
 # Keep tests in one executable so GoogleTest can discover each case for CTest.
 add_executable(tacoma_tests
+    tests/ClockTests.cpp
+    tests/CommandLineOptionsTests.cpp
     tests/DriveProfileTests.cpp
     tests/TelemetryFrameTests.cpp
     tests/TelemetryQueueTests.cpp

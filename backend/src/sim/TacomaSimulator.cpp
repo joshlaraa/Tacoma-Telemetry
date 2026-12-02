@@ -30,10 +30,19 @@ double clamp_percent(double value) {
 }  // namespace
 
 TacomaSimulator::TacomaSimulator(
-    std::shared_ptr<const IDriveProfile> profile, double time_scale)
+    std::shared_ptr<const IDriveProfile> profile,
+    double time_scale,
+    bool start_warm,
+    std::shared_ptr<const IClock> clock,
+    std::optional<std::uint32_t> random_seed)
     : profile_(profile ? std::move(profile)
                        : std::make_shared<NormalDriveProfile>()),
-      time_scale_(time_scale) {
+      clock_(clock ? std::move(clock) : std::make_shared<SteadyClock>()),
+      time_scale_(time_scale),
+      coolant_temp_c_(start_warm ? 90.0 : 20.0),
+      random_engine_(
+          random_seed ? std::mt19937{*random_seed}
+                      : std::mt19937{std::random_device{}()}) {
     // Reject invalid timing at construction so the worker never receives a
     // negative, zero, or NaN simulation step.
     if (!std::isfinite(time_scale_) || time_scale_ <= 0.0) {
@@ -111,8 +120,6 @@ void TacomaSimulator::advance_simulated_time(double seconds) {
 }
 
 core::TelemetryFrame TacomaSimulator::simulate_step(double simulated_seconds) {
-    using clock = std::chrono::steady_clock;
-
     // Each distribution models a different source of imperfection: control
     // input, engine speed, coolant sensor, and load estimation respectively.
     std::uniform_real_distribution<double> control_noise{-1.5, 1.5};
@@ -133,7 +140,13 @@ core::TelemetryFrame TacomaSimulator::simulate_step(double simulated_seconds) {
         14.0, 29.0, 50.0, 76.0};
 
     std::lock_guard simulation_lock(simulation_mutex_);
-    const auto now = clock::now();
+    auto now = clock_->now();
+    // Preserve strict protocol ordering if a clock has insufficient
+    // resolution to produce a new tick between adjacent frames.
+    if (last_timestamp_ && now <= *last_timestamp_) {
+        now = *last_timestamp_ + IClock::TimePoint::duration{1};
+    }
+    last_timestamp_ = now;
     const DriveCommand command =
         profile_->command_at(simulated_time_seconds_, speed_kmh_);
 
@@ -170,8 +183,11 @@ core::TelemetryFrame TacomaSimulator::simulate_step(double simulated_seconds) {
             rpm_noise(random_engine_),
         kIdleRpm - 35.0, kRedlineRpm);
 
+    // NormalDriveProfile still requests 90 C and follows the original
+    // thermostat band. MountainClimbProfile can request a higher simplified
+    // load-dependent target without changing the normal warm-up curve.
     const double coolant_target_c =
-        std::clamp(command.coolant_target_c, 88.0, 92.0);
+        std::clamp(command.coolant_target_c, 88.0, 105.0);
     const double warmup_fraction =
         1.0 - std::exp(-simulated_seconds / kCoolantTimeConstantSeconds);
 

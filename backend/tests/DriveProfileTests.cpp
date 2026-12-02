@@ -17,3 +17,18 @@ TEST(NormalDriveProfileTest, RequestsAProgressiveDrive) {
     EXPECT_DOUBLE_EQ(cruise.target_speed_kmh, 78.0);
     EXPECT_NEAR(cruise.throttle_pct, 14.0, 1.0);
 }
+
+TEST(MountainClimbProfileTest, RequestsAHighLoadSustainedClimb) {
+    const tacoma::sim::MountainClimbProfile profile;
+
+    const auto climb = profile.command_at(120.0, 84.0);
+
+    EXPECT_GE(climb.target_speed_kmh, 80.0);
+    EXPECT_LE(climb.target_speed_kmh, 90.0);
+    EXPECT_GE(climb.throttle_pct, 32.0);
+    EXPECT_GT(
+        climb.throttle_pct,
+        tacoma::sim::NormalDriveProfile{}.command_at(120.0, 84.0)
+            .throttle_pct);
+    EXPECT_DOUBLE_EQ(climb.coolant_target_c, 105.0);
+}

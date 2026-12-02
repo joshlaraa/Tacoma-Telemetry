@@ -7,8 +7,8 @@ namespace tacoma::core {
 // The backend keeps telemetry in the units used by OBD-II and converts units
 // only at presentation boundaries, such as the future React dashboard.
 struct TelemetryFrame {
-    // steady_clock is monotonic, so elapsed-time calculations are not affected
-    // by wall-clock adjustments.
+    // This is a monotonic wall-clock timestamp. Simulator time scale affects
+    // model state only; it must not change the protocol's real-time timeline.
     std::chrono::steady_clock::time_point timestamp{};
     double rpm{0.0};  // Engine speed in revolutions per minute.
     double speed_kmh{0.0};  // Vehicle speed in kilometers per hour.

@@ -29,4 +29,11 @@ public:
                             double current_speed_kmh) const override;
 };
 
+// Mountain profile: sustain a loaded uphill cruise with elevated engine heat.
+class MountainClimbProfile final : public IDriveProfile {
+public:
+    DriveCommand command_at(double elapsed_seconds,
+                            double current_speed_kmh) const override;
+};
+
 }  // namespace tacoma::sim

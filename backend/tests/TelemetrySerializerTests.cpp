@@ -97,3 +97,30 @@ TEST(TelemetrySerializerTest, RejectsNonFiniteValues) {
     EXPECT_FALSE(
         TelemetrySerializer::deserialize(encoded, server_start).has_value());
 }
+
+TEST(
+    TelemetrySerializerTest,
+    EmitsMonotonicTenHertzTimestampsForSixtySecondDashboardWindow) {
+    const auto server_start = TelemetrySerializer::TimePoint{};
+    double previous_timestamp = -1.0;
+    double last_timestamp = 0.0;
+
+    for (int index = 0; index < 600; ++index) {
+        auto frame = sample_frame(server_start);
+        frame.timestamp =
+            server_start + std::chrono::milliseconds{index * 100};
+        const auto encoded =
+            TelemetrySerializer::serialize(frame, server_start);
+        const double timestamp = encoded.at("timestamp").get<double>();
+
+        if (index > 0) {
+            EXPECT_GT(timestamp, previous_timestamp);
+        }
+        previous_timestamp = timestamp;
+        last_timestamp = timestamp;
+    }
+
+    // At 10 Hz, 600 frames span just under the dashboard's 60-second window.
+    EXPECT_DOUBLE_EQ(last_timestamp, 59.9);
+    EXPECT_LE(last_timestamp, 60.0);
+}
